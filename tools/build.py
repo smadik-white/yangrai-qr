@@ -148,7 +148,7 @@ def video_block(vid):
     )
 
 
-def page(site, title, description, body, canonical):
+def page(site, title, description, body, canonical, up=""):
     css = STYLE.read_text(encoding="utf-8")
     return f"""<!doctype html>
 <html lang="ru">
@@ -174,7 +174,7 @@ def page(site, title, description, body, canonical):
   Чтобы поднять сайт заново, достаточно положить содержимое папки site/
   на любой веб-сервер, отдающий статические файлы.
 -->
-<header class="site"><div class="wrap"><a href="/">{e(site['title'])}</a></div></header>
+<header class="site"><div class="wrap"><a href="{up}index.html">{e(site['title'])}</a></div></header>
 <main class="wrap">
 {body}
 </main>
@@ -229,13 +229,14 @@ def book_page(site, book):
         f"{book['title']} — {site['title']}",
         book.get("description") or f"Видео к книге «{book['title']}»",
         body,
-        url,
+        url + "/",
+        up="../",
     )
 
 
 def index_page(site, books):
     items = "\n".join(
-        f'<li><a href="/{b["id"]}">{e(b["title"])}</a>'
+        f'<li><a href="{b["id"]}/">{e(b["title"])}</a>'
         + (f' — <span class="meta">{e(b["year"])}</span>' if b.get("year") else "")
         + "</li>"
         for b in sorted(books, key=lambda x: x["id"])
@@ -253,8 +254,8 @@ def index_page(site, books):
 def notfound_page(site):
     body = """<h1>Такой страницы нет</h1>
 <p class="lead">Возможно, QR-код в книге отсканирован с ошибкой или у книги пока нет своей страницы.</p>
-<p><a href="/">Все книги со страницами видео →</a></p>"""
-    return page(site, "Страница не найдена — " + site["title"], "Страница не найдена.", body, site["base_url"] + "/404")
+<p><a href="index.html">Все книги со страницами видео →</a></p>"""
+    return page(site, "Страница не найдена — " + site["title"], "Страница не найдена.", body, site["base_url"] + "/404.html")
 
 
 # --------------------------------------------------------------------------
@@ -348,16 +349,22 @@ code{{background:#f2f2f2;padding:.1em .3em}}img{{image-rendering:pixelated}}
 
 
 def check_links():
-    """Ищет ссылки на несуществующие страницы внутри собранного сайта."""
+    """Ищет ссылки на несуществующие файлы внутри собранного сайта."""
     problems = []
     for p in sorted(SITE.rglob("*.html")):
         text = p.read_text(encoding="utf-8")
-        for m in re.finditer(r'(?:href|src)="(/[^"#?]*)"', text):
-            target = m.group(1).lstrip("/")
-            if not target:
+        for m in re.finditer(r'(?:href|src)="([^"#?]+)"', text):
+            target = m.group(1)
+            if target.startswith(("http://", "https://", "mailto:", "data:", "//")):
                 continue
-            if not ((SITE / target).is_file() or (SITE / (target + ".html")).is_file()):
-                problems.append(f"{p.name}: {m.group(1)}")
+            if target.startswith("/"):          # абсолютный путь от корня сайта
+                dest = SITE / target.lstrip("/")
+            else:                                # относительный — от папки страницы
+                dest = (p.parent / target)
+            if dest.is_dir():
+                dest = dest / "index.html"
+            if not dest.is_file():
+                problems.append(f"{p.relative_to(SITE)}: {m.group(1)}")
     return problems
 
 
@@ -411,7 +418,9 @@ def main(argv):
     SITE.mkdir(parents=True)
 
     for b in books:
-        (SITE / f"{b['id']}.html").write_text(book_page(site, b), encoding="utf-8")
+        book_dir = SITE / str(b["id"])
+        book_dir.mkdir(parents=True, exist_ok=True)
+        (book_dir / "index.html").write_text(book_page(site, b), encoding="utf-8")
 
     (SITE / "index.html").write_text(index_page(site, books), encoding="utf-8")
     (SITE / "404.html").write_text(notfound_page(site), encoding="utf-8")
@@ -429,20 +438,20 @@ def main(argv):
         encoding="utf-8",
     )
 
-    # короткие адреса /b/1 → /1 (Cloudflare Pages и Netlify читают _redirects)
+    # подстраховка для тех, кто набирает адрес руками: /b/1 → /1/
     (SITE / "_redirects").write_text(
-        "".join(f"/b/{b['id']}  /{b['id']}  301\n" for b in books),
+        "".join(f"/b/{b['id']}  /{b['id']}/  301\n" for b in books),
         encoding="utf-8",
     )
-    # то же самое для обычного Apache (хостинг Timeweb и большинство других):
-    # страница /1 отдаётся из файла 1.html
+    # Сайт работает на любой статике без правил перезаписи: адрес /1 —
+    # это папка 1/ с файлом index.html, которую любой сервер отдаёт сам.
+    # Здесь только безопасные умолчания.
     (SITE / ".htaccess").write_text(
         "Options -Indexes\n"
         "DirectoryIndex index.html\n"
         "ErrorDocument 404 /404.html\n\n"
         "RewriteEngine On\n"
-        f"RewriteRule ^(\\d+)$ /$1.html [L]\n"
-        "RewriteRule ^b/(\\d+)$ /$1.html [R=301,L]\n",
+        "RewriteRule ^b/(\\d+)/?$ /$1/ [R=301,L]\n",
         encoding="utf-8",
     )
     (SITE / "_headers").write_text(
