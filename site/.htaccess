@@ -1,0 +1,7 @@
+Options -Indexes
+DirectoryIndex index.html
+ErrorDocument 404 /404.html
+
+RewriteEngine On
+RewriteRule ^(\d+)$ /$1.html [L]
+RewriteRule ^b/(\d+)$ /$1.html [R=301,L]
