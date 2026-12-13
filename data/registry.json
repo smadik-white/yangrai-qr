@@ -1,0 +1,12 @@
+{
+  "note": "Реестр напечатанных QR. Только дописывать, не изменять.",
+  "entries": [
+    {
+      "id": 1,
+      "url": "https://qr.yangrai.ru/1",
+      "title": "Волшебный день Дины",
+      "registered": "2026-12-14",
+      "qr_sha256": "3dc3b6f32730ccedcf9a6631089ab61e9ed56020fddb3636ceb7aa4de177248c"
+    }
+  ]
+}

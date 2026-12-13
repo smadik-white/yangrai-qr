@@ -21,19 +21,21 @@
 Документация проекта лежит в manual/.
 """
 
+import hashlib
 import html
 import json
 import re
 import shutil
 import sys
 import zipfile
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 import segno
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data" / "books.json"
+REGISTRY = ROOT / "data" / "registry.json"
 STYLE = ROOT / "tools" / "style.css"
 # GitHub Pages публикует только / (корень) или /docs — поэтому вывод сюда.
 # Документация проекта: manual/
@@ -164,7 +166,7 @@ def page(site, title, description, body, canonical, up=""):
 <title>{e(title)}</title>
 <meta name="description" content="{e(description)}">
 <link rel="canonical" href="{e(canonical)}">
-<meta name="robots" content="index, follow">
+<meta name="robots" content="noindex, nofollow">
 <style>
 {css}
 </style>
@@ -241,26 +243,24 @@ def book_page(site, book):
 
 
 def index_page(site, books):
-    items = "\n".join(
-        f'<li><a href="{b["id"]}/">{e(b["title"])}</a>'
-        + (f' — <span class="meta">{e(b["year"])}</span>' if b.get("year") else "")
-        + "</li>"
-        for b in sorted(books, key=lambda x: x["id"])
-    )
+    """Главная без каталога книг.
+
+    Публичный список всех страниц не нужен: читатель попадает на свою
+    страницу по QR-коду из книги. Каталог только помогал бы перебирать
+    чужие книги, не давая ничего взамен.
+    """
     body = f"""<h1>{e(site['title'])}</h1>
-<p class="lead">Страницы с видео к нашим книгам. Наведите камеру телефона на QR-код
-в конце книги — или выберите книгу в списке.</p>
-<h2>Книги</h2>
-<ol class="books">
-{items}
-</ol>"""
-    return page(site, site["title"], "Видео к книгам: страницы по QR-коду из книги.", body, site["base_url"] + "/")
+<p class="lead">Страницы с видео к нашим книгам открываются по QR-коду
+в конце книги. Список книг здесь намеренно не публикуется.</p>
+<p>Если код не считывается, наберите адрес, напечатанный под ним:
+<code>qr.yangrai.ru/&lt;номер&gt;</code> — например <code>qr.yangrai.ru/1</code>.</p>"""
+    return page(site, site["title"], "Страницы с видео к книгам.", body, site["base_url"] + "/")
 
 
 def notfound_page(site):
     body = """<h1>Такой страницы нет</h1>
 <p class="lead">Возможно, QR-код в книге отсканирован с ошибкой или у книги пока нет своей страницы.</p>
-<p><a href="index.html">Все книги со страницами видео →</a></p>"""
+<p><a href="index.html">На главную →</a></p>"""
     return page(site, "Страница не найдена — " + site["title"], "Страница не найдена.", body, site["base_url"] + "/404.html")
 
 
@@ -297,6 +297,7 @@ def make_qr(site, book):
         "min_mm": min_side_mm,
         "svg": svg_path.name,
         "png": png_path.name,
+        "sha256": hashlib.sha256(svg_path.read_bytes()).hexdigest(),
     }
 
     (QR_OUT / f"{stem}.txt").write_text(
@@ -374,10 +375,71 @@ def check_links():
     return problems
 
 
+def update_registry(site, books, infos):
+    """Реестр напечатанных QR-кодов.
+
+    Один раз напечатанный адрес нельзя отдать другой книге: в тираже уже
+    лежит этот код. Реестр только дописывается и хранит id, адрес, название
+    и SHA-256 файла QR на момент печати.
+    """
+    reg = {"note": "Реестр напечатанных QR. Только дописывать, не изменять.",
+           "entries": []}
+    if REGISTRY.is_file():
+        reg = json.loads(REGISTRY.read_text(encoding="utf-8"))
+
+    by_id = {x["id"]: x for x in reg["entries"]}
+    problems, notes = [], []
+    changed = False
+
+    for b, info in zip(books, infos):
+        cur = by_id.get(b["id"])
+        if cur is None:
+            reg["entries"].append({
+                "id": b["id"],
+                "url": info["url"],
+                "title": b["title"],
+                "registered": TODAY,
+                "qr_sha256": info["sha256"],
+            })
+            notes.append(f"id={b['id']} зарегистрирован впервые: {info['url']}")
+            changed = True
+        else:
+            if cur.get("url") != info["url"]:
+                problems.append(
+                    f"id={b['id']}: в реестре {cur.get('url')}, а сейчас {info['url']}. "
+                    "Этот QR уже мог быть напечатан — адрес менять нельзя"
+                )
+            if cur.get("title") and cur["title"] != b["title"]:
+                notes.append(
+                    f"id={b['id']}: название в реестре «{cur['title']}», сейчас "
+                    f"«{b['title']}» — проверьте, что это та же книга"
+                )
+
+    used = {b["id"] for b in books}
+    for x in reg["entries"]:
+        if x["id"] not in used:
+            notes.append(
+                f"id={x['id']} напечатан, но страницы больше нет — "
+                f"QR в книгах ведёт в 404 ({x.get('url')})"
+            )
+
+    if changed:
+        REGISTRY.write_text(
+            json.dumps(reg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+    return problems, notes
+
+
 def make_kit():
-    """Один архив со всем, что нужно для восстановления сайта через 30 лет."""
-    kit = ROOT / "out" / "yangrai-qr-kit.zip"
-    kit.parent.mkdir(parents=True, exist_ok=True)
+    """Архив со всем, что нужно для восстановления сайта через 30 лет.
+
+    Имя содержит дату и время, рядом кладётся контрольная сумма SHA-256,
+    чтобы архивов было много и каждый можно было проверить на целостность.
+    """
+    kit_dir = ROOT / "out" / "kit"
+    kit_dir.mkdir(parents=True, exist_ok=True)
+    kit = kit_dir / f"yangrai-qr-{datetime.now():%Y-%m-%d_%H%M}.zip"
+
     parts = [SITE, QR_OUT, ROOT / "data", ROOT / "tools", ROOT / "manual", ROOT / "video"]
     single = [ROOT / "README.md"]
     count = 0
@@ -394,7 +456,13 @@ def make_kit():
             if p.is_file():
                 z.write(p, p.relative_to(ROOT).as_posix())
                 count += 1
-    return kit, count
+
+    digest = hashlib.sha256(kit.read_bytes()).hexdigest()
+    (kit_dir / f"{kit.name}.sha256").write_text(
+        f"{digest}  {kit.name}\n", encoding="utf-8"
+    )
+    (kit_dir / "latest.txt").write_text(kit.name + "\n", encoding="utf-8")
+    return kit, count, digest
 
 
 # --------------------------------------------------------------------------
@@ -435,17 +503,10 @@ def main(argv):
 
     (SITE / "index.html").write_text(index_page(site, books), encoding="utf-8")
     (SITE / "404.html").write_text(notfound_page(site), encoding="utf-8")
+    # Никакой индексации: страницы не должны попадать в поиск. sitemap не
+    # создаём вовсе — он как раз и служил приглашением для поисковиков.
     (SITE / "robots.txt").write_text(
-        f"User-agent: *\nAllow: /\nSitemap: {site['base_url']}/sitemap.xml\n",
-        encoding="utf-8",
-    )
-    urls = "\n".join(
-        f"  <url><loc>{e(book_url(site, b))}</loc></url>" for b in books
-    )
-    (SITE / "sitemap.xml").write_text(
-        '<?xml version="1.0" encoding="UTF-8"?>\n'
-        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
-        f"  <url><loc>{e(site['base_url'])}/</loc></url>\n{urls}\n</urlset>\n",
+        "User-agent: *\nDisallow: /\n",
         encoding="utf-8",
     )
 
@@ -484,23 +545,35 @@ def main(argv):
     infos = [make_qr(site, b) for b in books]
     qr_sheet(site, infos)
 
+    # Проверки идут ДО создания архива: сломанная сборка не должна
+    # перезаписывать резервную копию и тем самым уничтожать хорошую.
     broken = check_links()
-    kit, kit_files = make_kit()
+    if broken:
+        print("\nБИТЫЕ ССЫЛКИ — архив не создаю:")
+        for b in broken:
+            print(f"  × {b}")
+        return 1
 
-    print(f"сайт: {SITE}  ({len(books)} книг, {len(list(SITE.rglob('*')))} файлов)")
-    print(f"QR:   {QR_OUT}")
-    print(f"архив: {kit}  ({kit_files} файлов)")
+    problems, notes = update_registry(site, books, infos)
+    for n in notes:
+        print(f"  · {n}")
+    if problems:
+        print("\nРЕЕСТР QR:")
+        for p in problems:
+            print(f"  × {p}")
+        return 1
+
+    kit, kit_files, digest = make_kit()
+
+    print(f"сайт:  {SITE}  ({len(books)} книг, {len(list(SITE.rglob('*')))} файлов)")
+    print(f"QR:    {QR_OUT}")
+    print(f"архив: {kit.name}  ({kit_files} файлов)")
+    print(f"sha256: {digest}")
     print()
     print(f"{'книга':<28} {'URL':<34} {'версия':>7} {'мм':>6} {'мин':>6}")
     print("-" * 86)
     for i in infos:
         print(f"{i['title'][:27]:<28} {i['url']:<34} {i['version']:>7} {i['printed_mm']:>6} {i['min_mm']:>6}")
-
-    if broken:
-        print("\nБИТЫЕ ССЫЛКИ:")
-        for b in broken:
-            print(f"  × {b}")
-        return 1
     return 0
 
 

@@ -1,0 +1,93 @@
+name: Доступность сайта
+
+# Раз в сутки проверяем, что напечатанный QR-код всё ещё ведёт на живой сайт.
+# Если что-то упало — задача падает (GitHub пришлёт письмо владельцу),
+# а при настроенных секретах ещё и пишет в Telegram.
+
+on:
+  schedule:
+    - cron: "17 4 * * *"   # 07:17 по Москве
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Проверить домен, страницы, видео и сертификат
+        run: |
+          set -u
+          fail=0
+          report=""
+          add() { report="${report}$1"$'\n'; }
+
+          # getent есть на Ubuntu-раннерах, nslookup — в Git Bash на Windows;
+          # проверяем обе, чтобы скрипт можно было прогнать локально
+          if command -v getent > /dev/null; then
+            dns_ok=$(getent hosts qr.yangrai.ru > /dev/null 2>&1 && echo 1 || echo 0)
+          else
+            dns_ok=$(nslookup qr.yangrai.ru > /dev/null 2>&1 && echo 1 || echo 0)
+          fi
+          if [ "$dns_ok" = "1" ]; then
+            add "DNS: ok"
+          else
+            add "DNS: НЕ РАЗРЕШАЕТСЯ (домен просрочен или зона сломана)"
+            fail=1
+          fi
+
+          for u in "https://qr.yangrai.ru/" "https://qr.yangrai.ru/1/" "https://qr.yangrai.ru/video/dina-2026-1080.mp4"; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' -L --max-time 40 "$u" || echo "000")
+            if [ "$code" = "200" ]; then
+              add "$u -> 200"
+            else
+              add "$u -> $code"
+              fail=1
+            fi
+          done
+
+          code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 "https://qr.yangrai.ru/zzz-net-takoy-adresa" || echo "000")
+          if [ "$code" = "404" ]; then
+            add "404-страница: ok"
+          else
+            add "404-страница: $code"
+            fail=1
+          fi
+
+          end=$(echo | openssl s_client -servername qr.yangrai.ru -connect qr.yangrai.ru:443 2>/dev/null | openssl x509 -noout -enddate 2>/dev/null | cut -d= -f2)
+          if [ -n "$end" ]; then
+            days=$(( ( $(date -d "$end" +%s) - $(date +%s) ) / 86400 ))
+            if [ "$days" -lt 14 ]; then
+              add "SSL: истекает через $days дн. (автопродление не сработало?)"
+              fail=1
+            else
+              add "SSL: осталось $days дн."
+            fi
+          else
+            add "SSL: не удалось прочитать сертификат"
+            fail=1
+          fi
+
+          printf '%s\n' "$report"
+          printf '%s\n' "$report" > /tmp/report.txt
+          { echo "## Проверка"; echo '```'; printf '%s\n' "$report"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit $fail
+
+      - name: Уведомить в Telegram
+        if: always()
+        env:
+          TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          if [ -z "${TOKEN:-}" ] || [ -z "${CHAT:-}" ]; then
+            echo "Секреты TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID не заданы — уведомление пропущено."
+            echo "Как их получить: README.md, раздел «Мониторинг»."
+            exit 0
+          fi
+          if [ "$JOB_STATUS" = "success" ]; then
+            exit 0
+          fi
+          text=$(printf 'Проблема с qr.yangrai.ru (%s)\n%s' "$JOB_STATUS" "$(cat /tmp/report.txt 2>/dev/null)")
+          curl -s -X POST "https://api.telegram.org/bot${TOKEN}/sendMessage" --data-urlencode "chat_id=${CHAT}" --data-urlencode "text=${text}" -o /dev/null -w "telegram: %{http_code}\n"
