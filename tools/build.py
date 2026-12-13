@@ -3,7 +3,7 @@
 """
 Сборка статического сайта qr.yangrai.ru и печатных QR-кодов.
 
-  python tools/build.py            # сайт в site/ + QR в out/qr/
+  python tools/build.py            # сайт в docs/ + QR в out/qr/
   python tools/build.py --github   # то же + CNAME и .nojekyll для GitHub Pages
   python tools/build.py --check    # только проверить data/books.json
 
@@ -11,10 +11,14 @@
 
 Что делает:
   1. Из data/books.json собирает по одной самодостаточной HTML-странице
-     на книгу: site/b/<id>.html  (CSS встроен, JS нет, внешних файлов нет).
-  2. Собирает site/index.html, site/404.html, site/robots.txt, site/sitemap.xml.
+     на книгу: docs/<id>/index.html  (CSS встроен, JS нет, внешних файлов нет).
+  2. Собирает docs/index.html, docs/404.html, docs/robots.txt, docs/sitemap.xml.
   3. Рисует QR на каждую книгу: out/qr/b<id>.svg (вектор, мм), .png (1200 dpi),
      .txt (паспорт кода) и out/qr/sheet.html для дизайнера.
+
+Папка называется docs/ не по смыслу, а потому что GitHub Pages в режиме
+"Deploy from a branch" умеет публиковать только корень репозитория или /docs.
+Документация проекта лежит в manual/.
 """
 
 import html
@@ -31,7 +35,9 @@ import segno
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data" / "books.json"
 STYLE = ROOT / "tools" / "style.css"
-SITE = ROOT / "site"
+# GitHub Pages публикует только / (корень) или /docs — поэтому вывод сюда.
+# Документация проекта: manual/
+SITE = ROOT / "docs"
 QR_OUT = ROOT / "out" / "qr"
 
 # --- политика печати QR -----------------------------------------------------
@@ -171,7 +177,7 @@ def page(site, title, description, body, canonical, up=""):
   Страница намеренно самодостаточна: без javascript, без внешних файлов,
   без CDN и без шрифтов из интернета. Одного файла .html достаточно,
   чтобы она открылась с флешки через 30 лет.
-  Чтобы поднять сайт заново, достаточно положить содержимое папки site/
+  Чтобы поднять сайт заново, достаточно положить содержимое папки docs/
   на любой веб-сервер, отдающий статические файлы.
 -->
 <header class="site"><div class="wrap"><a href="{up}index.html">{e(site['title'])}</a></div></header>
@@ -372,7 +378,7 @@ def make_kit():
     """Один архив со всем, что нужно для восстановления сайта через 30 лет."""
     kit = ROOT / "out" / "yangrai-qr-kit.zip"
     kit.parent.mkdir(parents=True, exist_ok=True)
-    parts = [SITE, QR_OUT, ROOT / "data", ROOT / "tools", ROOT / "docs"]
+    parts = [SITE, QR_OUT, ROOT / "data", ROOT / "tools", ROOT / "manual"]
     single = [ROOT / "README.md"]
     count = 0
     with zipfile.ZipFile(kit, "w", zipfile.ZIP_DEFLATED) as z:

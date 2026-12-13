@@ -16,13 +16,13 @@ data/books.json            реестр книг — единственный ф
 tools/build.py             сборка сайта и QR-кодов
 tools/verify_qr.py         проверка, что QR реально читается (нужен opencv)
 tools/style.css            оформление страниц (встраивается в HTML при сборке)
-site/                      ГОТОВЫЙ САЙТ — это заливается на хостинг
+docs/                      ГОТОВЫЙ САЙТ — это заливается на хостинг
 out/qr/b<id>.svg           QR для типографии, вектор, размеры в миллиметрах
 out/qr/b<id>.png           тот же QR растром 1200 dpi (запасной вариант)
 out/qr/b<id>.txt           паспорт кода: URL, версия, размер, требования
 out/qr/sheet.html          наглядная таблица всех QR
 out/yangrai-qr-kit.zip     полный архив для восстановления (сайт+QR+исходники)
-docs/plan-100-let.md       стратегия хранения на 10–100 лет
+manual/plan-100-let.md       стратегия хранения на 10–100 лет
 ```
 
 ## Сборка
@@ -38,7 +38,7 @@ docs/plan-100-let.md       стратегия хранения на 10–100 л�
 
 ```powershell
 $py = "C:\Users\almaz\AppData\Local\Programs\DeepSeek Harness\resources\runtime\primary-runtime\dependencies\python\python.exe"
-& $py tools/build.py            # site/ + out/qr/ + архив
+& $py tools/build.py            # docs/ + out/qr/ + архив
 & $py tools/verify_qr.py        # декодировать QR и проверить повреждения
 ```
 
@@ -50,9 +50,9 @@ $py = "C:\Users\almaz\AppData\Local\Programs\DeepSeek Harness\resources\runtime\
 1. Открыть `data/books.json`, скопировать блок книги, поменять `id`, `title`,
    `year`, `description`, вписать ссылки на видео и текстовую расшифровку.
    `id` — то, что попадёт в URL, поэтому он не должен меняться никогда.
-2. `python tools/build.py` — появятся `site/<id>/index.html` и `out/qr/b<id>.svg`.
+2. `python tools/build.py` — появятся `docs/<id>/index.html` и `out/qr/b<id>.svg`.
 3. `python tools/verify_qr.py` — убедиться, что код читается.
-4. Залить `site/` на хостинг.
+4. Залить `docs/` на хостинг.
 5. Отдать дизайнеру `out/qr/b<id>.svg`.
 
 ## Развёртывание
@@ -62,7 +62,7 @@ $py = "C:\Users\almaz\AppData\Local\Programs\DeepSeek Harness\resources\runtime\
 Бесплатно, без привязки к основному сайту, HTTPS сам.
 
 1. dash.cloudflare.com → Workers & Pages → Create → Pages → Upload assets.
-2. Перетащить папку `site/`, дать проекту имя, получить адрес вида
+2. Перетащить папку `docs/`, дать проекту имя, получить адрес вида
    `yangrai-qr.pages.dev`.
 3. В проекте: Custom domains → Set up a domain → `qr.yangrai.ru`.
 4. В панели Timeweb (DNS зоны `yangrai.ru`) добавить запись:
@@ -82,7 +82,7 @@ Timeweb отдаёт `A 92.53.96.223`, но сайт к поддомену по�
    привязать к папке (обычно `/var/www/vh276/.../qr.yangrai.ru/public_html`).
    Учтите: основной `yangrai.ru` сейчас тоже на парковке — «Домен
    припаркован в Timeweb».
-2. Загрузить **содержимое** папки `site/` (не саму папку) в корень этого
+2. Загрузить **содержимое** папки `docs/` (не саму папку) в корень этого
    сайта. Способы: файловый менеджер в панели, FTP/SFTP
    (`vh276.timeweb.ru`, логин `vh276`), либо SSH + `rsync`.
    Обязательно скрытые файлы: `.htaccess`, `_headers`, `_redirects`.
@@ -91,7 +91,7 @@ Timeweb отдаёт `A 92.53.96.223`, но сайт к поддомену по�
    `https://qr.yangrai.ru/1` — должен открыться не паркинг, а страница книги.
 4. Проверить, что `/1` (без слэша) делает 301 на `/1/` и открывает книгу.
 
-### Вариант C — GitHub Pages (запасной аэродром)
+### Вариант C — GitHub Pages (сейчас основной)
 
 Тот же сайт можно держать на GitHub и переключить домен на него одной
 записью DNS, если Timeweb перестанет устраивать. Печатный QR при этом
@@ -101,15 +101,18 @@ Timeweb отдаёт `A 92.53.96.223`, но сайт к поддомену по�
 1. Создать на github.com **пустой** репозиторий (без README и лицензии).
 2. Локально: `git remote add origin <url>` и `git push -u origin main`.
 3. Settings → Pages → Source: `Deploy from a branch`, ветка `main`,
-   папка `/site`. Флаг `--github` в `build.py` добавляет файл `CNAME` —
-   он нужен только на шаге 5, без него не запускать.
+   папка `/docs`.
+   Внимание: GitHub Pages публикует **только** корень репозитория или
+   папку `/docs` — произвольную папку (`site`, `build`, `public`) выбрать
+   нельзя, её просто не будет в списке. Именно поэтому сборка пишет
+   в `docs/`, а документация проекта переехала в `manual/`.
 4. Проверить `<логин>.github.io/<репозиторий>/1/`.
 5. Переключение домена (только при необходимости): Custom domain
    `qr.yangrai.ru` на GitHub и `CNAME qr → <логин>.github.io` в Timeweb.
 
 ## Как устроены адреса
 
-`https://qr.yangrai.ru/1` — это папка `site/1/` с файлом `index.html`.
+`https://qr.yangrai.ru/1` — это папка `docs/1/` с файлом `index.html`.
 Никаких хитрых правил: так работают Apache, nginx, GitHub Pages, S3,
 Cloudflare Pages и просто открытие с флешки. Если сервер строгий и
 требует слэш — он сам поставит 301 на `/1/`.
@@ -160,10 +163,10 @@ Cloudflare Pages не подходит (25 МБ на файл), поэтому:
 ## Обновление видео у уже напечатанной книги
 
 Ничего не перепечатывать. Поменять ссылку в `data/books.json`, пересобрать,
-залить `site/` — QR в тираже продолжает работать, потому что он ведёт на
+залить `docs/` — QR в тираже продолжает работать, потому что он ведёт на
 нашу страницу, а не напрямую на файл.
 
 ## Если сайт сломался
 
-См. `docs/plan-100-let.md`, раздел «Что делать, если…». Коротко: содержимое
-`site/` кладётся на любой веб-сервер, отдающий статику, и снова работает.
+См. `manual/plan-100-let.md`, раздел «Что делать, если…». Коротко: содержимое
+`docs/` кладётся на любой веб-сервер, отдающий статику, и снова работает.
