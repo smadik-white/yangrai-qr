@@ -13,19 +13,26 @@ HTML-файл.
 
 ```
 data/books.json            реестр книг — единственный файл, который правится руками
+data/registry.json         реестр напечатанных QR: id нельзя отдать другой книге
 tools/build.py             сборка сайта и QR-кодов
 tools/verify_qr.py         проверка, что QR реально читается (нужен opencv)
+tools/make_proof.py        контрольный лист A4: код в размерах 20 / 22,2 / 25 мм
+tools/qr_preview.py        предпросмотр блока «код + ссылка» как в книге
+tools/probe_video.py       что внутри mp4 без ffmpeg: длина, разрешение, звук
+tools/transcribe.py        распознавание речи локально (faster-whisper)
 tools/style.css            оформление страниц (встраивается в HTML при сборке)
-docs/                      ГОТОВЫЙ САЙТ — это заливается на хостинг
+docs/                      ГОТОВЫЙ САЙТ — это публикует GitHub Pages
 out/qr/b<id>.svg           QR для типографии, вектор, размеры в миллиметрах
 out/qr/b<id>.png           тот же QR растром 1200 dpi (запасной вариант)
 out/qr/b<id>.txt           паспорт кода: URL, версия, размер, требования
+out/qr/b<id>-proof.pdf     контрольный лист для печати на домашнем принтере
 out/qr/b<id>-preview.png   предпросмотр печатного блока (QR + ссылка текстом)
 out/qr/sheet.html          наглядная таблица всех QR
 out/kit/yangrai-qr-<дата>.zip  архив для восстановления + .sha256 рядом
-data/registry.json         реестр напечатанных QR: id нельзя отдать другой книге
+.github/workflows/build.yml    автосборка: правка в браузере → сайт обновился
 .github/workflows/uptime.yml   ежедневная проверка домена, страниц, видео, SSL
-manual/plan-100-let.md       стратегия хранения на 10–100 лет
+manual/plan-100-let.md     стратегия хранения на 10–100 лет
+BACKLOG.md                 что сделать дальше (форма-заявка, скачивание QR)
 ```
 
 ## Сборка
