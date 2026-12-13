@@ -14,16 +14,13 @@
       "year": "2026",
       "description": "",
       "video": {
-        "mp4": "../video/dina-2026.mp4",
+        "mp4": "../video/dina-2026-1080.mp4",
         "arweave": "",
         "embed": "",
         "poster": ""
       },
       "mirrors": [],
-      "transcript": [
-        "Денёшенька, с Новым годом, ты у нас самая лучшая.",
-        "Казан, мы тебя сильно любим."
-      ]
+      "transcript": []
     }
   ]
 }
