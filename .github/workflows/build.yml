@@ -1,0 +1,74 @@
+name: Сборка сайта
+
+# Любая правка исходников (книги, видео, стили) автоматически пересобирает
+# папку docs/ и коммитит результат. GitHub Pages публикует docs/ из ветки,
+# поэтому сайт обновляется сам, без ноутбука и без установленного Python.
+#
+# Если сборка падает (битая ссылка, конфликт реестра QR) — коммита нет,
+# значит живой сайт остаётся прежним, а не превращается в полусобранный.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "data/**"
+      - "video/**"
+      - "tools/**"
+      - "manual/**"
+      - "README.md"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-site
+  cancel-in-progress: false
+
+jobs:
+  build:
+    # не реагируем на собственный коммит — иначе бесконечный цикл
+    if: ${{ !contains(github.event.head_commit.message, '[auto]') }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Забрать репозиторий
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Зависимости
+        run: pip install --quiet segno
+
+      - name: Собрать сайт и QR
+        run: python tools/build.py
+
+      - name: Проверить QR декодером
+        run: |
+          pip install --quiet opencv-python-headless numpy
+          python tools/verify_qr.py
+
+      - name: Закоммитить результат сборки
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Изменений нет — коммит не нужен."
+            exit 0
+          fi
+          git commit -m "[auto] сборка сайта"
+          for i in 1 2 3; do
+            if git pull --rebase --autostash origin main && git push origin main; then
+              echo "Опубликовано."
+              exit 0
+            fi
+            echo "Пуш не прошёл, попытка $i — повторяю."
+            sleep 5
+          done
+          echo "Не удалось запушить результат сборки."
+          exit 1
