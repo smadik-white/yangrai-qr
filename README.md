@@ -48,7 +48,24 @@ $py = "C:\Users\almaz\AppData\Local\Programs\DeepSeek Harness\resources\runtime\
 `build.py --check` — только проверить `data/books.json`, ничего не записывая.
 `build.py --github` — добавить `CNAME` и `.nojekyll` для GitHub Pages.
 
-## Как добавить книгу
+## Как добавить книгу без ноутбука
+
+Всё делается в браузере, Python не нужен: `.github/workflows/build.yml`
+пересобирает сайт сам после каждой правки.
+
+1. `github.com/smadik-white/yangrai-qr` → папка `video/` → **Add file →
+   Upload files** → перетащить `.mp4` (до 100 МБ на файл) → **Commit changes**.
+2. Открыть `data/books.json` → карандаш → скопировать блок книги, поменять
+   `id` (следующий свободный), `title`, `year` и `video.mp4`
+   (например `../video/новая-книга.mp4`) → **Commit changes**.
+3. Через 1–2 минуты Actions соберёт страницу, QR и закоммитит `docs/`.
+   Сайт обновится сам.
+
+Если сборка упала (опечатка в JSON, битая ссылка, конфликт реестра QR),
+**живой сайт остаётся прежним** — испорченная версия не публикуется.
+Причина видна во вкладке **Actions** в упавшем запуске.
+
+## Как добавить книгу на компьютере
 
 1. Открыть `data/books.json`, скопировать блок книги, поменять `id`, `title`,
    `year`, `description`, вписать ссылки на видео и текстовую расшифровку.
