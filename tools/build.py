@@ -473,11 +473,13 @@ def main(argv):
     # .nojekyll — чтобы GitHub Pages не гонял файлы через Jekyll
     (SITE / ".nojekyll").write_text("", encoding="utf-8")
 
-    if "--github" in argv:
-        (SITE / "CNAME").write_text(
-            site["base_url"].replace("https://", "").replace("http://", "") + "\n",
-            encoding="utf-8",
-        )
+    # CNAME пишем ВСЕГДА: GitHub создаёт его сам, когда включают свой домен,
+    # но сборка стирает docs/ целиком. Без этого файла домен отвалится при
+    # первой же пересборке. На других хостингах файл просто лежит без дела.
+    (SITE / "CNAME").write_text(
+        site["base_url"].replace("https://", "").replace("http://", "").strip("/") + "\n",
+        encoding="utf-8",
+    )
 
     infos = [make_qr(site, b) for b in books]
     qr_sheet(site, infos)
