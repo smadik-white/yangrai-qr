@@ -27,6 +27,15 @@ docs/plan-100-let.md       стратегия хранения на 10–100 л�
 
 ## Сборка
 
+Нужны два пакета Python: `segno` (рисует QR) и `opencv-python-headless`
+(только для проверки читаемости). Если сборка падает с
+`ModuleNotFoundError: No module named 'segno'` — значит окружение обновили,
+лечится одной командой:
+
+```powershell
+& $py -m pip install segno opencv-python-headless
+```
+
 ```powershell
 $py = "C:\Users\almaz\AppData\Local\Programs\DeepSeek Harness\resources\runtime\primary-runtime\dependencies\python\python.exe"
 & $py tools/build.py            # site/ + out/qr/ + архив
@@ -90,8 +99,8 @@ Timeweb отдаёт `A 92.53.96.223`, но сайт к поддомену по�
 умеет отдавать любая статика — правила перезаписи не нужны.
 
 1. Создать на github.com **пустой** репозиторий (без README и лицензии).
-2. Локально: `git remote add origin <url>` и `git push -u origin master`.
-3. Settings → Pages → Source: `Deploy from a branch`, ветка `master`,
+2. Локально: `git remote add origin <url>` и `git push -u origin main`.
+3. Settings → Pages → Source: `Deploy from a branch`, ветка `main`,
    папка `/site`. Флаг `--github` в `build.py` добавляет файл `CNAME` —
    он нужен только на шаге 5, без него не запускать.
 4. Проверить `<логин>.github.io/<репозиторий>/1/`.
