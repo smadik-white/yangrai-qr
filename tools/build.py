@@ -378,7 +378,7 @@ def make_kit():
     """Один архив со всем, что нужно для восстановления сайта через 30 лет."""
     kit = ROOT / "out" / "yangrai-qr-kit.zip"
     kit.parent.mkdir(parents=True, exist_ok=True)
-    parts = [SITE, QR_OUT, ROOT / "data", ROOT / "tools", ROOT / "manual"]
+    parts = [SITE, QR_OUT, ROOT / "data", ROOT / "tools", ROOT / "manual", ROOT / "video"]
     single = [ROOT / "README.md"]
     count = 0
     with zipfile.ZipFile(kit, "w", zipfile.ZIP_DEFLATED) as z:
@@ -422,6 +422,11 @@ def main(argv):
     if SITE.exists():
         shutil.rmtree(SITE)
     SITE.mkdir(parents=True)
+
+    # видео лежит в video/ (исходники), сборка копирует его в docs/video/,
+    # чтобы папку docs/ можно было целиком удалять и пересобирать
+    if (ROOT / "video").is_dir():
+        shutil.copytree(ROOT / "video", SITE / "video", dirs_exist_ok=True)
 
     for b in books:
         book_dir = SITE / str(b["id"])
