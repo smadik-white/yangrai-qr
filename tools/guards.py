@@ -7,6 +7,9 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 
+POSTER_FORMATS = {".jpg": "JPEG", ".jpeg": "JPEG", ".png": "PNG", ".webp": "WEBP"}
+
+
 def sha256(path):
     with path.open("rb") as f:
         return hashlib.file_digest(f, "sha256").hexdigest()
@@ -64,20 +67,63 @@ def snapshot(root, base, book):
             sources[name] = value
     if not sources:
         raise ValueError(f"id={key}: нет источника видео")
+    poster = (book["video"].get("poster") or "").strip()
+    if poster:
+        if not ("mp4" in sources or "arweave" in sources):
+            raise ValueError(f"id={key}: постер не используется во внешнем плеере")
+        sources["poster"] = poster
     record = dict(id=key, title=book["title"], url=f"{base}/{key}", video=sources)
     for name, value in sources.items():
         rel = local_path(value)
         if rel is None:
+            if name == "poster":
+                raise ValueError(f"id={key}: постер должен быть локальным файлом в video/")
             continue
         path = root / rel
-        if name != "mp4" or path.suffix.lower() != ".mp4":
+        if name == "poster":
+            if path.suffix.lower() not in POSTER_FORMATS:
+                raise ValueError(f"id={key}: постер должен быть JPEG, PNG или WebP")
+        elif name != "mp4" or path.suffix.lower() != ".mp4":
             raise ValueError(f"id={key}: для {name} требуется HTTPS или локальный MP4 в поле mp4")
-        if not path.resolve().is_relative_to((root / "video").resolve()) or not path.is_file():
+        if not path.resolve().is_relative_to(root.resolve() / "video") or not path.is_file():
             raise ValueError(f"id={key}: нет файла {rel}")
         if not path.stat().st_size:
-            raise ValueError(f"id={key}: пустой MP4")
-        record["sha256"] = sha256(path)
+            kind = "постер" if name == "poster" else "MP4"
+            raise ValueError(f"id={key}: пустой {kind}")
+        record["poster_sha256" if name == "poster" else "sha256"] = sha256(path)
     return record
+
+
+def check_video(path):
+    import cv2
+
+    video = cv2.VideoCapture(str(path), cv2.CAP_FFMPEG)
+    try:
+        expected = int(video.get(cv2.CAP_PROP_FRAME_COUNT))
+        if not video.isOpened() or expected <= 0:
+            raise ValueError(f"{path.name}: MP4 не декодируется или число кадров неизвестно")
+        # read() возвращает False и при штатном конце потока, и при повреждении.
+        decoded = 0
+        while video.read()[0]:
+            decoded += 1
+        if decoded != expected:
+            raise ValueError(f"{path.name}: декодировано {decoded} из {expected} кадров")
+    finally:
+        video.release()
+
+
+def check_poster(path):
+    from PIL import Image
+
+    try:
+        formats = [POSTER_FORMATS[path.suffix.lower()]]
+        with Image.open(path, formats=formats) as image:
+            image.verify()
+        # После verify() Pillow требует повторного открытия для декодирования.
+        with Image.open(path, formats=formats) as image:
+            image.load()
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as err:
+        raise ValueError(f"{path.name}: повреждённый постер или неверный формат изображения") from err
 
 
 def check_approved(records, approved):

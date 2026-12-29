@@ -23,7 +23,8 @@ from pathlib import Path
 
 import segno
 
-from guards import check_approved, check_registry, entries, index, local_path, sha256, snapshot
+from guards import (check_approved, check_poster, check_registry, check_video,
+                    entries, index, local_path, sha256, snapshot)
 from release import install, make_kit
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -423,31 +424,25 @@ def write_site(directory, site, books):
         encoding="utf-8",
     )
 
-def copy_media(stage, records, books):
-    """Проверяем именно те байты, которые попадут в docs/."""
-    import cv2
-
-    for record, book in zip(records, books):
-        poster = (book["video"].get("poster") or "").strip()
-        for kind, source in (("mp4", record["video"].get("mp4")), ("poster", poster)):
-            if not source:
+def check_media(records, destination=None):
+    """При сборке проверяем именно те байты, которые попадут в docs/."""
+    for record in records:
+        for kind, key, validate in (("mp4", "sha256", check_video),
+                                    ("poster", "poster_sha256", check_poster)):
+            if kind not in record["video"]:
                 continue
-            rel = local_path(source)
+            rel = local_path(record["video"][kind])
             if rel is None:
                 continue
-            path = stage / "docs" / rel
-            path.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(ROOT / rel, path)
-            if kind == "poster":
-                continue
-            if sha256(path) != record["sha256"]:
-                raise ValueError(f"{rel}: видео изменилось при сборке")
-            video = cv2.VideoCapture(str(path))
-            try:
-                if not video.read()[0]:
-                    raise ValueError(f"{rel}: MP4 не декодируется")
-            finally:
-                video.release()
+            path = ROOT / rel
+            if destination is not None:
+                target = destination / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(path, target)
+                path = target
+            validate(path)
+            if sha256(path) != record[key]:
+                raise ValueError(f"{rel}: файл изменился во время проверки")
 
 
 def preserve_unchanged_dates(stage):
@@ -469,7 +464,7 @@ def prepare(stage, site, books, records, registry):
 
     directory = stage / "docs"
     directory.mkdir()
-    copy_media(stage, records, books)
+    check_media(records, directory)
     write_site(directory, site, books)
     broken = check_links(directory)
     if broken:
@@ -529,13 +524,15 @@ def run(args):
             raise ValueError(f"{path.name}: отсутствует запись в реестре")
     records = [snapshot(ROOT, site["base_url"], book) for book in books]
     if args.show_approval:
+        check_media(records)
         print(json.dumps({"entries": records}, ensure_ascii=False, indent=2))
         return
     check_approved(records, entries(ROOT / "data/approved.json"))
     for warning in warnings:
         print(f"  ! {warning}")
     if args.check:
-        print("Данные, реестр, пути и контрольные суммы видео проверены")
+        check_media(records)
+        print("Данные, реестр, видео и постеры проверены")
         return
 
     with tempfile.TemporaryDirectory(dir=ROOT, prefix=".qr-stage-") as tmp:

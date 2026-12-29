@@ -12,7 +12,7 @@ from urllib.error import HTTPError
 from urllib.parse import urljoin, urlsplit
 from urllib.request import urlopen
 
-from guards import entries
+from guards import POSTER_FORMATS, entries
 
 ROOT = Path(__file__).resolve().parents[1]
 TIMEOUT = 25
@@ -22,6 +22,7 @@ class Page(HTMLParser):
     def __init__(self):
         super().__init__()
         self.sources = []
+        self.posters = []
         self.heading = ""
         self.in_heading = False
 
@@ -30,6 +31,8 @@ class Page(HTMLParser):
             self.in_heading = True
         if tag in ("source", "iframe"):
             self.sources.append(dict(attrs).get("src"))
+        if tag == "video" and "poster" in dict(attrs):
+            self.posters.append(dict(attrs)["poster"])
 
     def handle_endtag(self, tag):
         if tag == "h1":
@@ -52,6 +55,16 @@ def check_page(entry):
     expected = [video[k] for k in ("mp4", "arweave") if k in video] or [video["embed"]]
     if page.heading != entry["title"] or page.sources != expected:
         raise ValueError("заголовок или источники отличаются от одобренной версии")
+    if page.posters != ([video["poster"]] if "poster" in video else []):
+        raise ValueError("путь к постеру отличается от одобренного")
+    if "poster" in video:
+        poster = video["poster"]
+        mime = "image/" + POSTER_FORMATS[Path(poster).suffix.lower()].lower()
+        with urlopen(urljoin(final, poster), timeout=TIMEOUT) as response:
+            if response.status != 200 or response.headers.get_content_type() != mime:
+                raise ValueError("неверный тип ответа для постера")
+            if hashlib.file_digest(response, "sha256").hexdigest() != entry["poster_sha256"]:
+                raise ValueError("SHA-256 опубликованного постера не совпадает с одобренной")
     if "sha256" in entry:
         with urlopen(urljoin(final, video["mp4"]), timeout=TIMEOUT) as response:
             if response.status != 200 or response.headers.get_content_type() != "video/mp4":

@@ -16,6 +16,7 @@ from unittest.mock import patch
 
 import cv2
 import numpy as np
+from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -120,6 +121,82 @@ class BuildTests(unittest.TestCase):
         self.approve()
         self.run_build(error="не декодируется")
 
+    def test_video_with_damaged_second_half(self):
+        # Сохраняем таблицу кадров и начало потока, портим только хвост mdat.
+        writer = cv2.VideoWriter(str(self.video), cv2.VideoWriter_fourcc(*"mp4v"), 12, (128, 128))
+        self.assertTrue(writer.isOpened())
+        for i in range(24):
+            writer.write(np.full((128, 128, 3), i * 10, dtype=np.uint8))
+        writer.release()
+        self.approve()
+        self.run_build("--check")
+        data = self.video.read_bytes()
+        start = data.index(b"mdat") + 4
+        end = data.index(b"moov") - 4
+        middle = (start + end) // 2
+        self.video.write_bytes(data[:middle] + bytes(end - middle) + data[end:])
+        # Даже при совпадении SHA с одобренным файлом ролик должен читаться целиком.
+        self.approve()
+        for flags in ((), ("--check",), ("--show-approval",)):
+            with self.subTest(flags=flags):
+                self.run_build(*flags, error="из 24 кадров")
+
+    def test_poster_requires_explicit_approval(self):
+        poster = self.video.with_name("cover.png")
+        Image.new("RGB", (18, 12), "red").save(poster)
+        self.book["video"]["poster"] = "../video/cover.png"
+        self.run_build(error="approved.json")
+        candidate = json.loads(self.run_build("--show-approval"))["entries"][0]
+        self.assertEqual(candidate["video"]["poster"], "../video/cover.png")
+        self.assertEqual(candidate["poster_sha256"], sha256(poster))
+        self.approve()
+        self.run_build()
+        self.assertEqual(sha256(self.root / "docs/video/cover.png"), sha256(poster))
+        self.assertIn('poster="../video/cover.png"',
+                      (self.root / "docs/1/index.html").read_text(encoding="utf-8"))
+        poster.rename(self.video.with_name("other.png"))
+        self.book["video"]["poster"] = "../video/other.png"
+        self.run_build(error="approved.json")
+        self.book["video"]["poster"] = "../video/cover.png"
+        Image.new("RGB", (18, 12), "blue").save(poster)
+        self.run_build(error="approved.json")
+        self.book["video"]["poster"] = ""
+        self.run_build(error="approved.json")
+
+    def test_poster_path_and_image_bytes(self):
+        for path in ("../video/../video/test.jpg", "../video/missing.png", "../video/test.mp4",
+                     "https://example.org/cover.png"):
+            self.book["video"]["poster"] = path
+            with self.subTest(path=path):
+                self.run_build("--show-approval", error="Ошибка сборки")
+        self.book["video"]["poster"] = "../video/cover.jpg"
+        path = self.video.with_name("cover.jpg")
+        Image.new("RGB", (20, 12), "red").save(path, format="JPEG")
+        self.approve()
+        self.run_build("--check")
+        for invalid in (b"", b"not an image", path.read_bytes()[:-10]):
+            path.write_bytes(invalid)
+            self.run_build("--show-approval", error="постер")
+        Image.new("RGB", (20, 12), "red").save(path, format="PNG")
+        self.run_build("--show-approval", error="постер")
+
+    def test_poster_changed_while_copying(self):
+        path = self.video.with_name("cover.webp")
+        Image.new("RGB", (16, 16), "red").save(path)
+        self.book["video"]["poster"] = "../video/cover.webp"
+        self.approve()
+        self.run_build("--check")
+        original = shutil.copyfile
+
+        def copy(src, dst):
+            if src == path:
+                Image.new("RGB", (16, 16), "blue").save(dst)
+                return dst
+            return original(src, dst)
+
+        with patch.object(shutil, "copyfile", side_effect=copy):
+            self.run_build(error="файл изменился")
+
     def test_no_implicit_approval(self):
         self.run_build("--check")
         self.book["title"] += "!"
@@ -209,21 +286,40 @@ class BuildTests(unittest.TestCase):
 
 
 class MonitorTests(unittest.TestCase):
-    def test_page_and_mp4(self):
-        def response(data, content_type):
-            r = io.BytesIO(data)
-            r.status = 200
-            r.headers = Message()
-            r.headers["Content-Type"] = content_type
-            r.geturl = lambda: "https://example.org/1/"
-            return r
+    @staticmethod
+    def response(data, content_type):
+        r = io.BytesIO(data)
+        r.status = 200
+        r.headers = Message()
+        r.headers["Content-Type"] = content_type
+        r.geturl = lambda: "https://example.org/1/"
+        return r
 
+    def test_published_poster(self):
+        entry = dict(title="A", url="https://example.org/1",
+                     video={"mp4": "https://example.org/a.mp4", "poster": "../video/cover.jpg"},
+                     poster_sha256=uptime.hashlib.sha256(b"ok").hexdigest())
+        html = b'<h1>A</h1><video poster="../video/cover.jpg"><source src="https://example.org/a.mp4"></video>'
+        for body, data, mime, error in (
+                (html, b"ok", "image/jpeg", None),
+                (html.replace(b"cover", b"new"), b"ok", "image/jpeg", "путь"),
+                (html, b"changed", "image/jpeg", "SHA-256"),
+                (html, b"ok", "text/html", "тип ответа")):
+            pages = [self.response(body, "text/html"), self.response(data, mime)]
+            with patch.object(uptime, "urlopen", side_effect=pages):
+                if error:
+                    with self.assertRaisesRegex(ValueError, error):
+                        uptime.check_page(entry)
+                else:
+                    uptime.check_page(entry)
+
+    def test_page_and_mp4(self):
         entry = dict(title="A", url="https://example.org/1", video={"mp4": "../video/test.mp4"},
                      sha256=uptime.hashlib.sha256(b"test").hexdigest())
         html = b'<h1>A</h1><source src="../video/test.mp4">'
         for body, data, error in ((html, b"test", None), (b"<h1>B</h1>", b"test", "заголовок"),
                                   (html, b"wrong", "SHA-256")):
-            pages = [response(body, "text/html"), response(data, "video/mp4")]
+            pages = [self.response(body, "text/html"), self.response(data, "video/mp4")]
             with patch.object(uptime, "urlopen", side_effect=pages):
                 if error:
                     with self.assertRaisesRegex(ValueError, error):
