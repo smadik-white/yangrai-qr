@@ -22,8 +22,6 @@ DATA = ROOT / "data" / "books.json"
 
 DPI = 300
 PAGE_W, PAGE_H = 210, 297
-MODULES = 37                    # 29 модулей кода + поле 4 модуля с каждой стороны
-SIZES = [20.0, 22.2, 25.0]      # мм; 22,2 — штатный размер
 M = 18                          # поле страницы, мм
 
 
@@ -38,7 +36,8 @@ def font(size_mm, bold=False):
         p = Path("C:/Windows/Fonts") / n
         if p.is_file():
             return ImageFont.truetype(str(p), mm(size_mm))
-    return ImageFont.load_default()
+    linux_font = "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf"
+    return ImageFont.truetype(linux_font, mm(size_mm))
 
 
 def crisp(img, px):
@@ -57,9 +56,16 @@ def main():
     site = data["site"]
     book = next(b for b in data["books"] if b["id"] == book_id)
     url = f"{site['base_url'].rstrip('/')}/{book_id}"
+    from build import qr_dimensions
+    return render(QR_DIR, book, url, *qr_dimensions(url))
+
+
+def render(directory, book, url, modules, minimum, standard):
+    book_id = book["id"]
+    sizes = [minimum, standard, max(25.0, round(standard + 2.8, 1))]
     short = url.replace("https://", "")
 
-    src = Image.open(QR_DIR / f"b{book_id}.png").convert("L")
+    src = Image.open(directory / f"b{book_id}.png").convert("L")
     page = Image.new("L", (mm(PAGE_W), mm(PAGE_H)), 255)
     d = ImageDraw.Draw(page)
 
@@ -76,10 +82,10 @@ def main():
 
     # --- три размера в одинаковых рамках -----------------------------------
     box_top, box_h = M + 32, 58
-    cell = (PAGE_W - 2 * M) / len(SIZES)
+    cell = (PAGE_W - 2 * M) / len(sizes)
     qr_baseline = box_top + 44          # низ кода у всех на одной линии
 
-    for i, size in enumerate(SIZES):
+    for i, size in enumerate(sizes):
         left = M + cell * i
         d.rectangle([mm(left + 2), mm(box_top), mm(left + cell - 2), mm(box_top + box_h)],
                     outline=205)
@@ -91,8 +97,8 @@ def main():
         x0 = mm(cx) - px // 2
         page.paste(crisp(src, px), (x0, mm(qr_baseline - size)))
 
-        module = size / MODULES
-        note = "штатный" if abs(size - 22.2) < 0.05 else ("минимум" if size < 22 else "крупный")
+        module = size / modules
+        note = "штатный" if size == standard else ("минимум" if size < standard else "крупный")
         text(cx, qr_baseline + 3, f"модуль {module:.2f} мм · {note}".replace(".", ","),
              3.2, fill=80, anchor="mt")
         text(cx, qr_baseline + 8, short, 3.4, True, anchor="mt")
@@ -137,7 +143,7 @@ def main():
     text(M, y, "Если код не читается", 4.8, True)
     y += 7
     advice = [
-        ("увеличьте размер", " — 25–30 мм вместо 22: модуль крупнее, камере проще"),
+        ("увеличьте размер", " — чем крупнее модуль, тем легче считывать"),
         ("уберите блик", " — ламинация, фольга и мелованная бумага мешают сильнее всего"),
         ("проверьте белое поле", " — 4 модуля по периметру; обрезали — код «слепнет»"),
         ("не тонируйте", " — серый, бежевый и цветной код теряют контраст"),
@@ -155,20 +161,22 @@ def main():
     fy += 4
     for line in [
         f"Файл для вёрстки: out/qr/b{book_id}.svg — вставлять 1:1, размеры в миллиметрах.",
-        "Меньше 20 × 20 мм печатать нельзя. Не ставить на сгиб и близко к корешку.",
+        f"Меньше {minimum:g} × {minimum:g} мм печатать нельзя. Не ставить на сгиб и близко к корешку.",
         "Только чёрное на белом, матовая бумага, без ламинации и фольги.",
         f"Сгенерировано tools/make_proof.py · {book['title']} · {url}",
     ]:
         text(M, fy, line, 3.2, fill=90)
         fy += 5
 
-    out_pdf = QR_DIR / f"b{book_id}-proof.pdf"
-    out_png = QR_DIR / f"b{book_id}-proof.png"
+    out_pdf = directory / f"b{book_id}-proof.pdf"
+    out_png = directory / f"b{book_id}-proof.png"
+    if out_pdf.exists() or out_png.exists():
+        raise FileExistsError("Контрольный лист уже существует. Оригиналы не перезаписываются")
     page.convert("RGB").save(out_pdf, "PDF", resolution=DPI)
     page.convert("RGB").save(out_png, dpi=(DPI, DPI))
 
     print(f"готово: {out_pdf.name} и {out_png.name}")
-    print(f"  A4, {DPI} dpi, размеры кода: " + ", ".join(f"{s:g} мм" for s in SIZES))
+    print(f"  A4, {DPI} dpi, размеры кода: " + ", ".join(f"{s:g} мм" for s in sizes))
     return 0
 
 

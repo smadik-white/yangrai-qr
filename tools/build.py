@@ -3,43 +3,33 @@
 """
 Сборка статического сайта qr.yangrai.ru и печатных QR-кодов.
 
-  python tools/build.py            # сайт в docs/ + QR в out/qr/
-  python tools/build.py --github   # то же + CNAME и .nojekyll для GitHub Pages
-  python tools/build.py --check    # только проверить data/books.json
-
-Зависимости: segno (есть в комплекте Python от DSH), Pillow для PNG.
-
-Что делает:
-  1. Из data/books.json собирает по одной самодостаточной HTML-странице
-     на книгу: docs/<id>/index.html  (CSS встроен, JS нет, внешних файлов нет).
-  2. Собирает docs/index.html, docs/404.html, docs/robots.txt, docs/sitemap.xml.
-  3. Рисует QR на каждую книгу: out/qr/b<id>.svg (вектор, мм), .png (1200 dpi),
-     .txt (паспорт кода) и out/qr/sheet.html для дизайнера.
-
-Папка называется docs/ не по смыслу, а потому что GitHub Pages в режиме
-"Deploy from a branch" умеет публиковать только корень репозитория или /docs.
-Документация проекта лежит в manual/.
+  python tools/build.py                 # собрать, проверить, сохранить
+  python tools/build.py --check         # входные данные и одобрения
+  python tools/build.py --show-approval # вывести предлагаемый снимок, не записывать
+  python tools/build.py --verify        # временная сборка и сравнение с эталоном
 """
 
+import argparse
+import os
+import tempfile
 import hashlib
 import html
 import json
 import re
 import shutil
 import sys
-import zipfile
-from datetime import date, datetime
+from datetime import date
 from pathlib import Path
 
 import segno
+
+from guards import check_approved, check_registry, entries, index, local_path, sha256, snapshot
+from release import install, make_kit
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data" / "books.json"
 REGISTRY = ROOT / "data" / "registry.json"
 STYLE = ROOT / "tools" / "style.css"
-# GitHub Pages публикует только / (корень) или /docs — поэтому вывод сюда.
-# Документация проекта: manual/
-SITE = ROOT / "docs"
 QR_OUT = ROOT / "out" / "qr"
 
 # --- политика печати QR -----------------------------------------------------
@@ -90,22 +80,18 @@ def check(site, books):
     if base.count("/") != 2:
         warnings.append(f"в base_url есть путь ({base}) — лучше только хост")
 
-    seen = set()
+    if not isinstance(books, list) or not books:
+        raise ValueError("Список книг должен быть непустым")
+    index(books, "books.json")
     for b in books:
         bid = b["id"]
-        if bid in seen:
-            errors.append(f"id={bid} встречается дважды")
-        seen.add(bid)
-        if not str(bid).isdigit():
-            errors.append(f"id={bid} должен быть числом")
         if not b.get("title", "").strip():
             errors.append(f"id={bid}: пустой title")
         url = book_url(site, b)
         if len(url) > 60:
             warnings.append(f"id={bid}: URL длиной {len(url)} — QR станет плотнее")
-        vid = b.get("video", {})
-        if not (vid.get("mp4") or vid.get("arweave") or vid.get("embed")):
-            warnings.append(f"id={bid}: видео ещё не указано")
+        if not isinstance(b.get("video"), dict):
+            errors.append(f"id={bid}: нет источника видео")
         if not b.get("transcript"):
             warnings.append(f"id={bid}: нет текстовой расшифровки (страховка от смерти видео)")
     return errors, warnings
@@ -267,23 +253,30 @@ def notfound_page(site):
 # --------------------------------------------------------------------------
 # QR
 # --------------------------------------------------------------------------
-def make_qr(site, book):
+def qr_dimensions(url):
+    qr = segno.make(url, error=ERROR_LEVEL, boost_error=False)
+    total = qr.symbol_size(border=BORDER_MODULES)[0]
+    return total, max(MIN_SIDE_MM, round(total * MIN_MODULE_MM, 1)), round(total * MODULE_MM, 1)
+
+
+def make_qr(site, book, directory, entry):
     url = book_url(site, book)
     qr = segno.make(url, error=ERROR_LEVEL, boost_error=False)
     modules = qr.symbol_size(border=0)[0]
-    side_mm = round((modules + 2 * BORDER_MODULES) * MODULE_MM, 1)
-    min_side_mm = max(MIN_SIDE_MM, round(modules * MIN_MODULE_MM, 1))
+    total, min_side_mm, side_mm = qr_dimensions(url)
 
-    QR_OUT.mkdir(parents=True, exist_ok=True)
     stem = f"b{book['id']}"
-    svg_path = QR_OUT / f"{stem}.svg"
-    png_path = QR_OUT / f"{stem}.png"
+    svg_path = directory / f"{stem}.svg"
+    png_path = directory / f"{stem}.png"
 
-    qr.save(svg_path, kind="svg", scale=MODULE_MM, border=BORDER_MODULES,
-            unit="mm", dark="#000000", light="#ffffff", xmldecl=True,
-            svgclass=None, lineclass=None, omitsize=False)
-    qr.save(png_path, kind="png", scale=max(4, round(MODULE_MM / 25.4 * DPI)),
-            border=BORDER_MODULES, dpi=DPI)
+    if entry is None:
+        if any(directory.glob(f"{stem}.*")) or any(directory.glob(f"{stem}-*")):
+            raise ValueError(f"{stem}: есть файлы без записи реестра, перезапись запрещена")
+        qr.save(svg_path, kind="svg", scale=MODULE_MM, border=BORDER_MODULES,
+                unit="mm", dark="#000000", light="#ffffff", xmldecl=True,
+                svgclass=None, lineclass=None, omitsize=False)
+        scale = max(4, round(MODULE_MM / 25.4 * DPI))
+        qr.save(png_path, kind="png", scale=scale, border=BORDER_MODULES, dpi=DPI)
 
     info = {
         "book_id": book["id"],
@@ -300,7 +293,15 @@ def make_qr(site, book):
         "sha256": hashlib.sha256(svg_path.read_bytes()).hexdigest(),
     }
 
-    (QR_OUT / f"{stem}.txt").write_text(
+    if entry is not None:
+        return info  # для напечатанной книги используем только исходные файлы
+
+    import make_proof
+    import qr_preview
+    for generator in (make_proof, qr_preview):
+        if generator.render(directory, book, url, total, min_side_mm, side_mm):
+            raise ValueError(f"Не удалось собрать печатные материалы {stem}")
+    (directory / f"{stem}.txt").write_text(
         f"""QR-код для печати
 =================
 Книга:   {book['title']} (id {book['id']})
@@ -328,14 +329,14 @@ URL:     {url}
     return info
 
 
-def qr_sheet(site, infos):
+def qr_sheet(directory, site, infos):
     rows = "\n".join(
         f'<tr><td><img src="{i["png"]}" width="160" height="160" alt=""></td>'
         f'<td><b>{e(i["title"])}</b><br><code>{e(i["url"])}</code><br>'
         f'{i["modules"]}×{i["modules"]} модулей · {i["printed_mm"]} мм · EC {i["ec"]}</td></tr>'
         for i in infos
     )
-    (QR_OUT / "sheet.html").write_text(
+    (directory / "sheet.html").write_text(
         f"""<!doctype html><html lang="ru"><head><meta charset="utf-8">
 <title>QR для печати — {e(site['title'])}</title>
 <style>
@@ -355,170 +356,50 @@ code{{background:#f2f2f2;padding:.1em .3em}}img{{image-rendering:pixelated}}
     )
 
 
-def check_links():
+def check_links(directory):
     """Ищет ссылки на несуществующие файлы внутри собранного сайта."""
     problems = []
-    for p in sorted(SITE.rglob("*.html")):
+    for p in sorted(directory.rglob("*.html")):
         text = p.read_text(encoding="utf-8")
         for m in re.finditer(r'(?:href|src)="([^"#?]+)"', text):
             target = m.group(1)
             if target.startswith(("http://", "https://", "mailto:", "data:", "//")):
                 continue
             if target.startswith("/"):          # абсолютный путь от корня сайта
-                dest = SITE / target.lstrip("/")
+                dest = directory / target.lstrip("/")
             else:                                # относительный — от папки страницы
                 dest = (p.parent / target)
             if dest.is_dir():
                 dest = dest / "index.html"
-            if not dest.is_file():
-                problems.append(f"{p.relative_to(SITE)}: {m.group(1)}")
+            if not dest.resolve().is_relative_to(directory.resolve()) or not dest.is_file():
+                problems.append(f"{p.relative_to(directory)}: {m.group(1)}")
     return problems
 
 
-def update_registry(site, books, infos):
-    """Реестр напечатанных QR-кодов.
-
-    Один раз напечатанный адрес нельзя отдать другой книге: в тираже уже
-    лежит этот код. Реестр только дописывается и хранит id, адрес, название
-    и SHA-256 файла QR на момент печати.
-    """
-    reg = {"note": "Реестр напечатанных QR. Только дописывать, не изменять.",
-           "entries": []}
-    if REGISTRY.is_file():
-        reg = json.loads(REGISTRY.read_text(encoding="utf-8"))
-
-    by_id = {x["id"]: x for x in reg["entries"]}
-    problems, notes = [], []
-    changed = False
-
-    for b, info in zip(books, infos):
-        cur = by_id.get(b["id"])
-        if cur is None:
-            reg["entries"].append({
-                "id": b["id"],
-                "url": info["url"],
-                "title": b["title"],
-                "registered": TODAY,
-                "qr_sha256": info["sha256"],
-            })
-            notes.append(f"id={b['id']} зарегистрирован впервые: {info['url']}")
-            changed = True
-        else:
-            if cur.get("url") != info["url"]:
-                problems.append(
-                    f"id={b['id']}: в реестре {cur.get('url')}, а сейчас {info['url']}. "
-                    "Этот QR уже мог быть напечатан — адрес менять нельзя"
-                )
-            if cur.get("title") and cur["title"] != b["title"]:
-                notes.append(
-                    f"id={b['id']}: название в реестре «{cur['title']}», сейчас "
-                    f"«{b['title']}» — проверьте, что это та же книга"
-                )
-
-    used = {b["id"] for b in books}
-    for x in reg["entries"]:
-        if x["id"] not in used:
-            notes.append(
-                f"id={x['id']} напечатан, но страницы больше нет — "
-                f"QR в книгах ведёт в 404 ({x.get('url')})"
-            )
-
-    if changed:
-        REGISTRY.write_text(
-            json.dumps(reg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-        )
-    return problems, notes
-
-
-def make_kit():
-    """Архив со всем, что нужно для восстановления сайта через 30 лет.
-
-    Имя содержит дату и время, рядом кладётся контрольная сумма SHA-256,
-    чтобы архивов было много и каждый можно было проверить на целостность.
-    """
-    kit_dir = ROOT / "out" / "kit"
-    kit_dir.mkdir(parents=True, exist_ok=True)
-    kit = kit_dir / f"yangrai-qr-{datetime.now():%Y-%m-%d_%H%M}.zip"
-
-    parts = [SITE, QR_OUT, ROOT / "data", ROOT / "tools", ROOT / "manual", ROOT / "video"]
-    single = [ROOT / "README.md"]
-    count = 0
-    with zipfile.ZipFile(kit, "w", zipfile.ZIP_DEFLATED) as z:
-        for part in parts:
-            if not part.exists():
-                continue
-            for p in sorted(part.rglob("*")):
-                if not p.is_file() or "__pycache__" in p.parts or p.suffix == ".pyc":
-                    continue
-                z.write(p, p.relative_to(ROOT).as_posix())
-                count += 1
-        for p in single:
-            if p.is_file():
-                z.write(p, p.relative_to(ROOT).as_posix())
-                count += 1
-
-    digest = hashlib.sha256(kit.read_bytes()).hexdigest()
-    (kit_dir / f"{kit.name}.sha256").write_text(
-        f"{digest}  {kit.name}\n", encoding="utf-8"
-    )
-    (kit_dir / "latest.txt").write_text(kit.name + "\n", encoding="utf-8")
-    return kit, count, digest
-
-
-# --------------------------------------------------------------------------
-# main
-# --------------------------------------------------------------------------
-def main(argv):
-    try:  # чтобы кириллица не превращалась в кракозябры в консоли Windows
-        sys.stdout.reconfigure(encoding="utf-8")
-    except Exception:
-        pass
-    site, books = load_data()
-    errors, warnings = check(site, books)
-
-    for w in warnings:
-        print(f"  ! {w}")
-    if errors:
-        print("\nОШИБКИ:")
-        for err in errors:
-            print(f"  × {err}")
-        return 1
-    if "--check" in argv:
-        print("\nпроверка пройдена" if not warnings else "\nпроверка пройдена, есть предупреждения")
-        return 0
-
-    if SITE.exists():
-        shutil.rmtree(SITE)
-    SITE.mkdir(parents=True)
-
-    # видео лежит в video/ (исходники), сборка копирует его в docs/video/,
-    # чтобы папку docs/ можно было целиком удалять и пересобирать
-    if (ROOT / "video").is_dir():
-        shutil.copytree(ROOT / "video", SITE / "video", dirs_exist_ok=True)
-
+def write_site(directory, site, books):
     for b in books:
-        book_dir = SITE / str(b["id"])
+        book_dir = directory / str(b["id"])
         book_dir.mkdir(parents=True, exist_ok=True)
         (book_dir / "index.html").write_text(book_page(site, b), encoding="utf-8")
 
-    (SITE / "index.html").write_text(index_page(site, books), encoding="utf-8")
-    (SITE / "404.html").write_text(notfound_page(site), encoding="utf-8")
+    (directory / "index.html").write_text(index_page(site, books), encoding="utf-8")
+    (directory / "404.html").write_text(notfound_page(site), encoding="utf-8")
     # Никакой индексации: страницы не должны попадать в поиск. sitemap не
     # создаём вовсе — он как раз и служил приглашением для поисковиков.
-    (SITE / "robots.txt").write_text(
+    (directory / "robots.txt").write_text(
         "User-agent: *\nDisallow: /\n",
         encoding="utf-8",
     )
 
     # подстраховка для тех, кто набирает адрес руками: /b/1 → /1/
-    (SITE / "_redirects").write_text(
+    (directory / "_redirects").write_text(
         "".join(f"/b/{b['id']}  /{b['id']}/  301\n" for b in books),
         encoding="utf-8",
     )
     # Сайт работает на любой статике без правил перезаписи: адрес /1 —
     # это папка 1/ с файлом index.html, которую любой сервер отдаёт сам.
     # Здесь только безопасные умолчания.
-    (SITE / ".htaccess").write_text(
+    (directory / ".htaccess").write_text(
         "Options -Indexes\n"
         "DirectoryIndex index.html\n"
         "ErrorDocument 404 /404.html\n\n"
@@ -526,54 +407,160 @@ def main(argv):
         "RewriteRule ^b/(\\d+)/?$ /$1/ [R=301,L]\n",
         encoding="utf-8",
     )
-    (SITE / "_headers").write_text(
+    (directory / "_headers").write_text(
         "/*\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: no-referrer-when-downgrade\n",
         encoding="utf-8",
     )
 
     # .nojekyll — чтобы GitHub Pages не гонял файлы через Jekyll
-    (SITE / ".nojekyll").write_text("", encoding="utf-8")
+    (directory / ".nojekyll").write_text("", encoding="utf-8")
 
     # CNAME пишем ВСЕГДА: GitHub создаёт его сам, когда включают свой домен,
     # но сборка стирает docs/ целиком. Без этого файла домен отвалится при
     # первой же пересборке. На других хостингах файл просто лежит без дела.
-    (SITE / "CNAME").write_text(
+    (directory / "CNAME").write_text(
         site["base_url"].replace("https://", "").replace("http://", "").strip("/") + "\n",
         encoding="utf-8",
     )
 
-    infos = [make_qr(site, b) for b in books]
-    qr_sheet(site, infos)
+def copy_media(stage, records, books):
+    """Проверяем именно те байты, которые попадут в docs/."""
+    import cv2
 
-    # Проверки идут ДО создания архива: сломанная сборка не должна
-    # перезаписывать резервную копию и тем самым уничтожать хорошую.
-    broken = check_links()
+    for record, book in zip(records, books):
+        poster = (book["video"].get("poster") or "").strip()
+        for kind, source in (("mp4", record["video"].get("mp4")), ("poster", poster)):
+            if not source:
+                continue
+            rel = local_path(source)
+            if rel is None:
+                continue
+            path = stage / "docs" / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / rel, path)
+            if kind == "poster":
+                continue
+            if sha256(path) != record["sha256"]:
+                raise ValueError(f"{rel}: видео изменилось при сборке")
+            video = cv2.VideoCapture(str(path))
+            try:
+                if not video.read()[0]:
+                    raise ValueError(f"{rel}: MP4 не декодируется")
+            finally:
+                video.release()
+
+
+def preserve_unchanged_dates(stage):
+    """Повторная сборка без правок не должна сама обновлять HTML в Git."""
+    for path in [*(stage / "docs").rglob("*.html"), stage / "out/qr/sheet.html"]:
+        old = ROOT / path.relative_to(stage)
+        if not old.is_file():
+            continue
+        previous = old.read_bytes()
+        prefix = "Обновлено " if path.name == "sheet.html" else "Эта страница сгенерирована "
+        pattern = re.escape(prefix.encode()) + rb"\d{4}-\d{2}-\d{2}"
+        updated = re.sub(pattern, (prefix + TODAY).encode(), previous, count=1)
+        if updated != previous and updated == path.read_bytes():
+            path.write_bytes(previous)
+
+
+def prepare(stage, site, books, records, registry):
+    from verify_qr import verify_book
+
+    directory = stage / "docs"
+    directory.mkdir()
+    copy_media(stage, records, books)
+    write_site(directory, site, books)
+    broken = check_links(directory)
     if broken:
-        print("\nБИТЫЕ ССЫЛКИ — архив не создаю:")
-        for b in broken:
-            print(f"  × {b}")
+        raise ValueError("Битые ссылки: " + ", ".join(broken))
+
+    qr_dir = stage / "out/qr"
+    shutil.copytree(QR_OUT, qr_dir)
+    reg_path = stage / "data/registry.json"
+    reg_path.parent.mkdir()
+    shutil.copyfile(REGISTRY, reg_path)
+    additions = []
+    infos = []
+    for book in books:
+        key = book["id"]
+        entry = registry.get(key)
+        info = make_qr(site, book, qr_dir, entry)
+        infos.append(info)
+        if entry is None:
+            entry = dict(id=key, title=book["title"], url=info["url"],
+                         registered=TODAY, qr_sha256=info["sha256"])
+            additions.append(entry)
+        verify_book(qr_dir, entry)
+    qr_sheet(qr_dir, site, infos)
+    if not os.getenv("QR_BUILD_DATE"):
+        preserve_unchanged_dates(stage)
+    if additions:
+        reg = json.loads(reg_path.read_text(encoding="utf-8"))
+        reg["entries"].extend(additions)
+        reg_path.write_text(json.dumps(reg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def compare(stage):
+    def manifest(root):
+        return {p.relative_to(root): sha256(p) for part in ("docs", "out/qr")
+                for p in (root / part).rglob("*") if p.is_file()}
+
+    before, after = manifest(ROOT), manifest(stage)
+    changed = [str(p) for p in sorted(before.keys() | after.keys()) if before.get(p) != after.get(p)]
+    if sha256(REGISTRY) != sha256(stage / "data/registry.json"):
+        changed.append("data/registry.json")
+    if changed:
+        raise ValueError("Сборка отличается от эталона: " + ", ".join(changed))
+    print("Сайт, все печатные файлы и реестр побайтово совпадают с эталоном")
+
+
+def run(args):
+    global TODAY
+    TODAY = date.fromisoformat(os.getenv("QR_BUILD_DATE", date.today().isoformat())).isoformat()
+    site, books = load_data()
+    errors, warnings = check(site, books)
+    if errors:
+        raise ValueError("\n".join(errors))
+    registry = entries(REGISTRY)
+    check_registry(books, site["base_url"], registry)
+    for path in QR_OUT.glob("b*.svg"):
+        if path.stem[1:].isdigit() and int(path.stem[1:]) not in registry:
+            raise ValueError(f"{path.name}: отсутствует запись в реестре")
+    records = [snapshot(ROOT, site["base_url"], book) for book in books]
+    if args.show_approval:
+        print(json.dumps({"entries": records}, ensure_ascii=False, indent=2))
+        return
+    check_approved(records, entries(ROOT / "data/approved.json"))
+    for warning in warnings:
+        print(f"  ! {warning}")
+    if args.check:
+        print("Данные, реестр, пути и контрольные суммы видео проверены")
+        return
+
+    with tempfile.TemporaryDirectory(dir=ROOT, prefix=".qr-stage-") as tmp:
+        stage = Path(tmp)
+        prepare(stage, site, books, records, registry)
+        if args.verify:
+            compare(stage)
+            return
+        kit = make_kit(ROOT, stage)
+        install(ROOT, stage)
+        print(f"Сайт и QR проверены. Архив: {kit.name}")
+
+
+def main(argv):
+    sys.stdout.reconfigure(encoding="utf-8")
+    parser = argparse.ArgumentParser(description=__doc__)
+    modes = parser.add_mutually_exclusive_group()
+    for flag in ("--check", "--verify", "--show-approval"):
+        modes.add_argument(flag, action="store_true")
+    parser.add_argument("--github", action="store_true", help=argparse.SUPPRESS)
+    try:
+        run(parser.parse_args(argv))
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError) as err:
+        print(f"Ошибка сборки: {err}", file=sys.stderr)
         return 1
-
-    problems, notes = update_registry(site, books, infos)
-    for n in notes:
-        print(f"  · {n}")
-    if problems:
-        print("\nРЕЕСТР QR:")
-        for p in problems:
-            print(f"  × {p}")
-        return 1
-
-    kit, kit_files, digest = make_kit()
-
-    print(f"сайт:  {SITE}  ({len(books)} книг, {len(list(SITE.rglob('*')))} файлов)")
-    print(f"QR:    {QR_OUT}")
-    print(f"архив: {kit.name}  ({kit_files} файлов)")
-    print(f"sha256: {digest}")
-    print()
-    print(f"{'книга':<28} {'URL':<34} {'версия':>7} {'мм':>6} {'мин':>6}")
-    print("-" * 86)
-    for i in infos:
-        print(f"{i['title'][:27]:<28} {i['url']:<34} {i['version']:>7} {i['printed_mm']:>6} {i['min_mm']:>6}")
     return 0
 
 

@@ -20,7 +20,6 @@ QR_DIR = ROOT / "out" / "qr"
 DATA = ROOT / "data" / "books.json"
 
 DPI = 300
-QR_MM = 22.2
 CAPTION_MM = 3.2
 GAP_MM = 3.0
 PAD_MM = 6.0
@@ -39,7 +38,8 @@ def find_font(size, bold=False):
         p = Path("C:/Windows/Fonts") / n
         if p.is_file():
             return ImageFont.truetype(str(p), size)
-    return ImageFont.load_default()
+    linux_font = "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf"
+    return ImageFont.truetype(linux_font, size)
 
 
 def main():
@@ -53,14 +53,20 @@ def main():
     site = data["site"]
     book = next(b for b in data["books"] if b["id"] == book_id)
     url = f"{site['base_url'].rstrip('/')}/{book_id}"
+    from build import qr_dimensions
+    return render(QR_DIR, book, url, *qr_dimensions(url))
+
+
+def render(directory, book, url, modules, minimum, standard):
+    book_id = book["id"]
     caption = url.replace("https://", "")
 
-    qr_png = QR_DIR / f"b{book_id}.png"
+    qr_png = directory / f"b{book_id}.png"
     if not qr_png.is_file():
         print(f"× нет {qr_png} — сначала python tools/build.py")
         return 1
 
-    qr_px = mm(QR_MM)
+    qr_px = mm(standard)
     qr = Image.open(qr_png).convert("L").resize((qr_px, qr_px), Image.NEAREST)
 
     caption_h = mm(CAPTION_MM)
@@ -78,7 +84,9 @@ def main():
     draw.text((width // 2, y + mm(CAPTION_MM) + mm(1.2)),
               "наведите камеру телефона", font=hint_font, fill=110, anchor="mt")
 
-    out = QR_DIR / f"b{book_id}-preview.png"
+    out = directory / f"b{book_id}-preview.png"
+    if out.exists():
+        raise FileExistsError("Предпросмотр уже существует. Оригиналы не перезаписываются")
     canvas.save(out, dpi=(DPI, DPI))
     print(f"готово: {out}")
     print(f"  {width / DPI * 25.4:.1f} × {height / DPI * 25.4:.1f} мм при 300 dpi")
