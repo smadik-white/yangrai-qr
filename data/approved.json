@@ -1,0 +1,13 @@
+{
+  "entries": [
+    {
+      "id": 1,
+      "title": "Волшебный день Дины",
+      "url": "https://qr.yangrai.ru/1",
+      "video": {
+        "mp4": "../video/dina-2026-1080.mp4"
+      },
+      "sha256": "4f0e639a01085fa8a72a74ce9224adb381cda4e6a00156b5141e9670c2d044b7"
+    }
+  ]
+}
